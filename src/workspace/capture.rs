@@ -5,6 +5,7 @@
 //! re-runs something unexpected, and row heights are left out. Any tmux
 //! layout fits, because a pane can hold rows of its own.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -23,9 +24,15 @@ pub struct Capture {
     pub warnings: Vec<String>,
 }
 
-/// Render `snapshot` as a workspace named `name`. `home` is used to shorten
-/// paths to `~/...`.
-pub fn render(name: &str, snapshot: &SessionSnapshot, home: Option<&str>) -> Capture {
+/// Render `snapshot` as a workspace named `name`, with `env` as its `[env]`
+/// table (tmux can't tell us that, so the caller carries it over from the
+/// file being replaced). `home` is used to shorten paths to `~/...`.
+pub fn render(
+    name: &str,
+    snapshot: &SessionSnapshot,
+    env: &HashMap<String, String>,
+    home: Option<&str>,
+) -> Capture {
     let mut warnings = Vec::new();
     let mut out = String::new();
 
@@ -47,6 +54,15 @@ pub fn render(name: &str, snapshot: &SessionSnapshot, home: Option<&str>) -> Cap
         "root = {}",
         quote(&abbreviate_home(&snapshot.path, home))
     );
+
+    if !env.is_empty() {
+        let mut vars: Vec<_> = env.iter().collect();
+        vars.sort();
+        let _ = writeln!(out, "\n[env]");
+        for (key, value) in vars {
+            let _ = writeln!(out, "{} = {}", toml_key(key), quote(value));
+        }
+    }
 
     for window in &snapshot.windows {
         out.push('\n');
@@ -174,6 +190,14 @@ fn quote(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
+/// A TOML key: bare when it can be, quoted otherwise.
+fn toml_key(s: &str) -> String {
+    let bare = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if bare { s.to_string() } else { quote(s) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,7 +239,7 @@ mod tests {
 
     /// Render and parse back, so every test also checks the TOML is valid.
     fn render_parsed(snapshot: &SessionSnapshot) -> (Capture, Workspace) {
-        let capture = render("saved", snapshot, Some("/home/me"));
+        let capture = render("saved", snapshot, &HashMap::new(), Some("/home/me"));
         let workspace: Workspace = toml::from_str(&capture.toml)
             .unwrap_or_else(|e| panic!("invalid TOML ({e}):\n{}", capture.toml));
         (capture, workspace)
@@ -386,6 +410,33 @@ mod tests {
         assert_eq!(capture.warnings.len(), 1);
         assert_eq!(ws.window[0].row[0].pane.len(), 2);
         assert!(ws.window[0].row[0].pane.iter().all(|p| p.width.is_none()));
+    }
+
+    #[test]
+    fn env_is_written_as_a_top_level_table() {
+        let env = HashMap::from([
+            ("TSM_WORKSPACE".to_string(), "proj".to_string()),
+            ("has space".to_string(), r#"a "b""#.to_string()),
+        ]);
+        let snap = snapshot(vec![window(
+            0,
+            None,
+            "55af,120x40,0,0,0",
+            vec![pane("%0", "zsh", "/x")],
+        )]);
+        let capture = render("saved", &snap, &env, None);
+        let ws: Workspace = toml::from_str(&capture.toml)
+            .unwrap_or_else(|e| panic!("invalid TOML ({e}):\n{}", capture.toml));
+        assert_eq!(ws.env, env);
+        assert_eq!(ws.window.len(), 1);
+        // The table sits before the windows, so it can't swallow their keys.
+        assert!(capture.toml.find("[env]").unwrap() < capture.toml.find("[[window]]").unwrap());
+    }
+
+    #[test]
+    fn no_env_table_when_there_is_no_env() {
+        let (capture, _) = render_parsed(&snapshot(vec![]));
+        assert!(!capture.toml.contains("[env]"));
     }
 
     #[test]

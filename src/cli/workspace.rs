@@ -183,9 +183,36 @@ impl WorkspaceCommand {
             return Err(TsmError::WorkspaceAlreadyExists(name));
         }
 
+        // preserve envs from an existing workspace, but don't fail the save if the
+        // existing workspace is unreadable or invalid.
+        let mut warnings = Vec::new();
+        let env = if path.exists() {
+            match std::fs::read_to_string(&path)
+                .map_err(TsmError::from)
+                .and_then(|s| Ok(toml::from_str::<Workspace>(&s)?))
+            {
+                Ok(old) => old.env,
+                Err(e) => {
+                    warnings.push(format!(
+                        "couldn't read the existing {} ({e}); its [env] was not kept",
+                        path.display()
+                    ));
+                    Default::default()
+                }
+            }
+        } else {
+            Default::default()
+        };
+
         let snapshot = client.snapshot_session(&session)?;
         let home = dirs::home_dir();
-        let capture = capture::render(&name, &snapshot, home.as_deref().and_then(|h| h.to_str()));
+        let capture = capture::render(
+            &name,
+            &snapshot,
+            &env,
+            home.as_deref().and_then(|h| h.to_str()),
+        );
+        warnings.extend(capture.warnings);
 
         std::fs::create_dir_all(&dir)?;
         write_atomically(&path, &capture.toml)?;
@@ -194,7 +221,7 @@ impl WorkspaceCommand {
             session,
             path.display()
         );
-        for warning in capture.warnings {
+        for warning in warnings {
             eprintln!("warning: {warning}");
         }
 
@@ -565,6 +592,46 @@ mod tests {
                 .run(&mock, &MockPicker::cancelling())
                 .unwrap();
             assert_eq!(Workspace::load("proj").unwrap().name, "proj");
+        });
+    }
+
+    #[test]
+    fn save_force_keeps_the_existing_env() {
+        let mock = mock_with_session("proj");
+        with_config_dir(|ws_dir| {
+            std::fs::create_dir_all(ws_dir).unwrap();
+            std::fs::write(
+                ws_dir.join("proj.toml"),
+                "name = \"proj\"\n[env]\nTSM_WORKSPACE = \"proj\"\n",
+            )
+            .unwrap();
+
+            save(None, None, true)
+                .run(&mock, &MockPicker::cancelling())
+                .unwrap();
+
+            let ws = Workspace::load("proj").unwrap();
+            assert_eq!(
+                ws.env.get("TSM_WORKSPACE").map(String::as_str),
+                Some("proj")
+            );
+            assert_eq!(ws.window[0].name.as_deref(), Some("code"));
+        });
+    }
+
+    #[test]
+    fn save_force_over_an_unreadable_file_still_saves() {
+        let mock = mock_with_session("proj");
+        with_config_dir(|ws_dir| {
+            std::fs::create_dir_all(ws_dir).unwrap();
+            std::fs::write(ws_dir.join("proj.toml"), "not = [valid").unwrap();
+
+            save(None, None, true)
+                .run(&mock, &MockPicker::cancelling())
+                .unwrap();
+
+            let ws = Workspace::load("proj").unwrap();
+            assert!(ws.env.is_empty());
         });
     }
 

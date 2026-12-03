@@ -1,0 +1,10 @@
+[workspace]
+# Not published to crates.io: read the current version from git tags (v1.2.3).
+git_only = true
+# Only release when a release PR (branch `release-plz-*`) is merged,
+# not on every push to main.
+release_always = false
+
+[[package]]
+name = "tsm"
+git_tag_name = "v{{ version }}"

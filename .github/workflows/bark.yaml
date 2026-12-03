@@ -20,7 +20,6 @@ jobs:
       - uses: ionut-t/bark/.github/actions/bark-pr-description@main
         with:
           bark-version: latest
-          provider: ${{ vars.BARK_PROVIDER }}
           api-key: ${{ secrets.BARK_API_KEY }}
           model: ${{ vars.BARK_DESCRIPTION_MODEL || vars.BARK_MODEL }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -53,18 +52,20 @@ jobs:
       - uses: ionut-t/bark/.github/actions/bark-review@main
         with:
           bark-version: latest
-          provider: ${{ vars.BARK_PROVIDER }}
           api-key: ${{ secrets.BARK_API_KEY }}
           model: ${{ vars.BARK_MODEL }}
-          reviewer: ${{ vars.BARK_REVIEWER }}
-          with-description: "true"
-          with-context: ${{ vars.BARK_WITH_CONTEXT }}
-          inline-comments: ${{ vars.BARK_INLINE_COMMENTS }}
+          with-description: ${{ needs.pr-description.result == 'success' }}
+          inline-comments: true
+          full-review: "${{ github.event.label.name == 'bark: full review' }}"
+          approve: true
+          fail-on: high
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Remove review label
         if: always() && github.event.action == 'labeled'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh pr edit "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}" --remove-label "bark: review" || true
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$LABEL" || true
